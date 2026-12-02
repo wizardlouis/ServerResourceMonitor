@@ -4,7 +4,7 @@
 
 ## 下载
 
-在 [GitHub Releases](https://github.com/wizardlouis/ServerResourceMonitor/releases) 下载 v1.0.3：
+在 [GitHub Releases](https://github.com/wizardlouis/ServerResourceMonitor/releases) 下载 v1.0.5：
 
 | 系统 | 下载 |
 |---|---|
@@ -13,7 +13,7 @@
 | Windows 10/11 · x64 | win-x64.exe |
 | Ubuntu 24.04 / 现代 Linux · x64 | linux-x64.AppImage 或 deb |
 
-文件名前缀为 ServerResourceMonitor-1.0.3-。应用未进行商业代码签名或 Apple 公证。Linux AppImage 可能需要 FUSE 兼容组件，deb 适用于 Debian/Ubuntu 系列。暂不提供 Windows/Linux ARM 或 32 位安装包。
+文件名前缀为 ServerResourceMonitor-1.0.5-。应用未进行商业代码签名或 Apple 公证。Linux AppImage 可能需要 FUSE 兼容组件，deb 适用于 Debian/Ubuntu 系列。暂不提供 Windows/Linux ARM 或 32 位安装包。
 
 ## 使用
 
@@ -24,6 +24,10 @@
 5. “分组与顺序”可创建/编辑/解散分组。选择列标牌按左右键移动，编辑组内成员时按上下键排序。
 
 每 5 秒独立采集，超时 18 秒；CPU 核心使用率来自约 0.4 秒采样窗口。暂停时正在进行的采集仍可能完成。离线显示最后数据和错误，不计入在线汇总。趋势保留最近 120 次成功采样，退出清空。关闭最后一个窗口即退出并停止 SSH 采集。
+
+## 本机资源快照 API
+
+应用运行时，本机程序可使用带令牌鉴权的 `GET http://127.0.0.1:17654/api/v1/snapshot` 读取资源快照。调用复用应用的采集结果。见 [访问说明与响应契约](docs/RESOURCE-API.md) 和 [v1.0.5 发布说明](RELEASE_NOTES_1.0.5.md)。
 
 ## 使用地址、账号和密码连接
 
@@ -75,7 +79,7 @@ v1.0.2 新增设置、十六进制核心编号、简略面板、按用户汇总 
 
 ## v1.0.3 跨平台更新
 
-当前版本新增账号密码连接、系统保护的密码保存、会话模式及主机密钥变化检测。
+v1.0.3 新增账号密码连接、系统保护的密码保存、会话模式及主机密钥变化检测。
 
 - [v1.0.3 发布说明](RELEASE_NOTES_1.0.3.md)
 - [v1.0.3 开发记录](docs/DEVELOPMENT-v1.0.3.md)

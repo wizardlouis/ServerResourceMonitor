@@ -1,11 +1,20 @@
 const fs=require('node:fs');const path=require('node:path');const assert=require('node:assert/strict');
-module.exports=async(window,store,vault)=>{
+module.exports=async(window,store,vault,apiUrl)=>{
  const errors=[];window.webContents.on('console-message',event=>{if(event.level === 'error')errors.push(event.message);});
  const run=fn=>window.webContents.executeJavaScript(`(${fn.toString()})()`);
+ const token=fs.readFileSync(path.join(path.dirname(store.filename),'api-token'),'utf8').trim();
+ async function apiSnapshot(){
+  const res=await fetch(apiUrl,{headers:{Authorization:'Bearer '+token}});
+  assert.equal(res.status,200);
+  return res.json();
+ }
  async function waitFor(fn){for(let i=0;i<200;i++){if(await run(fn))return;await new Promise(r=>setTimeout(r,50));}throw Error('UI condition timed out: '+fn);}
  await waitFor(()=>document.querySelectorAll('.server').length===4);
+ assert.deepEqual((await apiSnapshot()).servers.map(s=>s.id),store.config.servers);
  await run(()=>{document.querySelector('[data-more]').click();document.querySelector('[data-menu-action="pause"]').click();});
  await waitFor(()=>document.querySelector('.status').textContent.includes('已暂停'));
+ assert.equal((await apiSnapshot()).servers[0].status,'paused');
+ assert.equal((await apiSnapshot()).servers[0].freshness,'stale');
  await run(()=>{document.querySelector('[data-more]').click();document.querySelector('[data-menu-action="pause"]').click();});
  await waitFor(()=>!document.querySelector('.status').textContent.includes('已暂停'));
 
@@ -98,6 +107,11 @@ module.exports=async(window,store,vault)=>{
   const publicState=await run(()=>window.monitor.state());
   assert.equal(publicState.config.passwordConnections[direct].credentialID,undefined);
   assert.ok(!JSON.stringify(publicState).includes(fixture.password));
+  const apiState=await apiSnapshot();
+  assert.equal(apiState.servers.find(s=>s.id===direct).status,'online');
+  for(const value of [fixture.password,'credentialID','passwordConnections','fingerprint']){
+   assert.ok(!JSON.stringify(apiState).includes(value));
+  }
   await window.webContents.executeJavaScript(`document.querySelector('[data-more="${direct}"]').click(); document.querySelector('[data-menu-action="edit"]').click()`);
   await waitFor(()=>document.getElementById('connection').open);
   assert.equal(await run(()=>document.getElementById('connection-password').value),'');
@@ -106,11 +120,13 @@ module.exports=async(window,store,vault)=>{
   await waitFor(()=>document.querySelectorAll('.server').length===4);
   assert.equal(store.config.passwordConnections[direct],undefined);
   assert.equal(vault.session.size,0);
+  assert.ok(!(await apiSnapshot()).servers.some(s=>s.id===direct));
  } finally {await fixture.close();}
  await run(()=>document.getElementById('overview').click());
  await waitFor(()=>document.body.classList.contains('collapsed'));
  await run(()=>document.getElementById('pause').click());
  await waitFor(()=>document.getElementById('pause').textContent==='继续采集');
+ assert.ok((await apiSnapshot()).servers.every(s=>s.status==='paused'));
  await run(()=>document.getElementById('pause').click());
  await run(()=>document.getElementById('layout-toggle').click());
  await waitFor(()=>!document.getElementById('editor').open && document.getElementById('layout').hidden);

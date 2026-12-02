@@ -9,12 +9,13 @@ const {Vault}=require('./vault.cjs');
 const {endpoint,title,sameEndpoint,validatePassword}=require('./connections.cjs');
 const {normalize}=require('./model.cjs');
 const {randomUUID}=require('node:crypto');
+const {startResourceApi}=require('./resource-api.cjs');
 const sshConfig = require('./ssh-config.cjs');
 const smoke = process.argv.includes('--smoke-test');
 const packageCheck = process.argv.includes('--package-check');
 const testing = smoke || packageCheck;
 if (testing) app.disableHardwareAcceleration();
-let store, vault, window, timer, rememberAvailable=null, connectionBusy=false, pendingConnection, paused = false, stopped = false;
+let store, vault, window, timer, resourceApi, rememberAvailable=null, connectionBusy=false, pendingConnection, paused = false, stopped = false;
 const records = new Map(), running = new Map();
 const pausedServers = new Set();
 function snapshot() {
@@ -166,6 +167,7 @@ else app.whenReady().then(async () => {
         if(removed)try{vault.remove(removed.credentialID);}catch{store.error='监控已移除，但密码记录未能清理，请检查配置目录权限';}
         for (const [alias, job] of running) if (!store.config.servers.includes(alias)) { running.delete(alias); job.cancel(); }
         for (const alias of records.keys()) if (!store.config.servers.includes(alias)) records.delete(alias);
+        for (const alias of pausedServers) if (!store.config.servers.includes(alias)) pausedServers.delete(alias);
       }
       broadcast(); refresh(); return {ok:true};
     } catch (e) { return {ok:false, error:e.message}; }
@@ -182,6 +184,16 @@ else app.whenReady().then(async () => {
   }
   restoringWindow=false;
   refresh(); timer = setInterval(refresh, 5000);
+  try {
+    resourceApi = await startResourceApi({
+      dir, port: testing ? 0 : undefined,
+      readState: () => store.configLoadFailed ? null : {servers: store.config.servers, records, paused, pausedServers}
+    });
+    if (stopped) resourceApi.close();
+  } catch (e) {
+    console.error('Resource API unavailable:', e.message);
+    if (testing) { app.exit(1); return; }
+  }
   if (packageCheck) {
     try {
       const collectorPath = path.join(process.resourcesPath, 'collector.py');
@@ -194,13 +206,17 @@ else app.whenReady().then(async () => {
       }
       if (!ready) throw Error('Packaged renderer failed to initialize');
       if(typeof require('ssh2').Client!=='function')throw Error('Packaged SSH client missing');
+      const apiToken = fs.readFileSync(path.join(dir, 'api-token'), 'utf8').trim();
+      const response = await fetch(resourceApi.url, {headers: {Authorization: 'Bearer ' + apiToken}});
+      if (!response.ok || (await response.json()).schemaVersion !== 1) throw Error('Packaged API unavailable');
+      resourceApi.close();
       console.log('PACKAGE PASS', process.platform, process.arch);
       fs.rmSync(dir, {recursive:true, force:true}); app.exit(0);
     } catch(e) { console.error(e); app.exit(1); }
   }
   if (smoke) {
     try {
-      await require('../test/smoke.cjs')(window, store, vault);
+      await require('../test/smoke.cjs')(window, store, vault, resourceApi.url);
       console.log('SMOKE PASS', process.platform, process.arch);
       app.exit(0);
     } catch (e) { console.error(e); app.exit(1); }
@@ -208,4 +224,4 @@ else app.whenReady().then(async () => {
   }
 });
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { stopped = true; clearInterval(timer); for (const job of running.values()) job.cancel(); pendingConnection?.cancel(); vault?.clearSession(); });
+app.on('before-quit', () => { stopped = true; clearInterval(timer); resourceApi?.close(); for (const job of running.values()) job.cancel(); pendingConnection?.cancel(); vault?.clearSession(); });
