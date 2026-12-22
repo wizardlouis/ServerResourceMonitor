@@ -3,7 +3,8 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const num = (v,n=0) => Number.isFinite(v) ? v.toFixed(n) : '—';
 const clamp = v => Math.min(100,Math.max(0,v || 0));
 const gib = v => num(Number.isFinite(v) ? v/1073741824 : null,1);
-const bar = (v,blue=false) => `<div class="bar ${blue?'blue':''}"><i style="width:${clamp(v)}%"></i></div>`;
+const utilizationColor = percent => Number.isFinite(percent) ? `hsl(${120-clamp(percent)*1.2} 75% 48%)` : '#697484';
+const bar = (v,blue=false,color) => `<div class="bar ${blue?'blue':''}"><i style="width:${clamp(v)}%${color?';background:'+color:''}"></i></div>`;
 let state, selectedColumn = null, selectedMember = null, draft = null, layoutSignature = '', busy = false, notice = '';
 const expanded = new Set();
 let connectionID=null, connecting=false;
@@ -39,27 +40,102 @@ function chart(history=[]) {
   }).join('');
   return `<svg class="chart" viewBox="0 0 500 64" preserveAspectRatio="none" role="img" aria-label="CPU 和 GPU 趋势">${paths}</svg>`;
 }
-function cores(server) {
-  if(!server.cpu_cores?.length) return '';
+function recentTrend(server) {
+  const key = `trend:${server.alias}`;
+  return `<details class="recent-trend" data-details="${esc(key)}"${expanded.has(key) ? ' open' : ''}>
+    <summary>近期趋势</summary>
+    <div class="tiny trend-legend">CPU 绿 / GPU 均值 蓝</div>
+    ${chart(server.history)}
+  </details>`;
+}
+function systemMemoryBar(server) {
+  const usage = Number.isFinite(server.memory_percent) ? `${num(server.memory_percent, 1)}%` : '—';
+  const total = Number.isFinite(server.memory_total) ? `${gib(server.memory_total).replace(/\.0$/, '')} GiB` : '—';
+  const amounts = Number.isFinite(server.memory_used) && Number.isFinite(server.memory_total)
+    ? ` · ${gib(server.memory_used)} / ${total}` : ` · 总容量 ${total}`;
+  const label = `整机内存使用率 · ${usage}${amounts}`;
+  return `<div class="system-memory" role="img" aria-label="${esc(label)}" title="${esc(label)}">
+    <span class="system-memory-label"><span>内存 <span class="system-memory-total">${total}</span></span><strong>${usage}</strong></span>
+    ${bar(server.memory_percent,true)}
+  </div>`;
+}
+function cores(server, minimal) {
+  const memory = minimal ? systemMemoryBar(server) : '';
+  if (!server.cpu_cores?.length) {
+    return minimal ? `<div class="section-label core-header"><div class="core-controls">${memory}</div></div>` : '';
+  }
   const k=state.config.coreGrouping[server.alias]||1, groups=utils.groupCores(server.cpu_cores,k);
-  return `<div class="section-label"><span>CPU 核心占用 · ${server.cpu_cores.length} 个逻辑核心${state.config.coreIDRadix===16?' · HEX':''}</span><select data-core="${esc(server.alias)}" aria-label="${esc(server.alias)} 核心显示粒度">${[1,2,4,8,16].map(n=>`<option value="${n}" ${n===k?'selected':''}>${n===1?'单个逻辑核心':n+' 核心合并'}</option>`).join('')}</select></div><div class="cores"><div class="core-grid">${groups.map(g=>`<div class="core" role="img" aria-label="逻辑核心（十进制） ${esc(g.ids.join(', '))} · ${num(g.percent,1)}%" title="逻辑核心（十进制） ${esc(g.ids.join(', '))} · ${num(g.percent,1)}%"><i class="lamp" style="--lamp:${g.percent==null?'#697484':`hsl(${120-clamp(g.percent)*1.2} 75% 48%)`}"></i><span class="core-id">${esc(utils.coreLabel(g.ids,state.config.coreIDRadix))}</span><small>${num(g.percent)}%</small></div>`).join('')}</div><div class="core-notes">${groups.length} 盏灯 · 每灯最多 ${k} 个逻辑核心 · 0% 绿 → 50% 黄 → 100% 红 · 缺失采样灰色</div></div>`;
+  const title = `<span>CPU 核心占用 · ${server.cpu_cores.length} 个逻辑核心${state.config.coreIDRadix===16?' · HEX':''}</span>`;
+  const selector = `<select data-core="${esc(server.alias)}" aria-label="${esc(server.alias)} 核心显示粒度">${[1,2,4,8,16].map(n=>`<option value="${n}" ${n===k?'selected':''}>${n===1?'单个逻辑核心':n+' 核心合并'}</option>`).join('')}</select>`;
+  const header = minimal
+    ? `<div class="section-label core-header">${title}<div class="core-controls">${memory}${selector}</div></div>`
+    : `<div class="section-label">${title}${selector}</div>`;
+  return `${header}<div class="cores"><div class="core-grid">${groups.map(g=>`<div class="core" role="img" aria-label="逻辑核心（十进制） ${esc(g.ids.join(', '))} · ${num(g.percent,1)}%" title="逻辑核心（十进制） ${esc(g.ids.join(', '))} · ${num(g.percent,1)}%"><i class="lamp" style="--lamp:${utilizationColor(g.percent)}"></i><span class="core-id">${esc(utils.coreLabel(g.ids,state.config.coreIDRadix))}</span><small>${num(g.percent)}%</small></div>`).join('')}</div><div class="core-notes">${groups.length} 盏灯 · 每灯最多 ${k} 个逻辑核心 · 0% 绿 → 50% 黄 → 100% 红 · 缺失采样灰色</div></div>`;
+}
+function memoryPercent(g) {
+  return Number.isFinite(g.total) && g.total > 0 && Number.isFinite(g.used) ? g.used / g.total * 100 : null;
 }
 function gpu(g) {
-  const percent=Number.isFinite(g.total)&&g.total>0&&Number.isFinite(g.used)?g.used/g.total*100:null;
-  return `<div class="gpu"><div class="gpu-title" title="${esc(g.members.map(m=>'#'+m.index+' '+m.name).join('\n'))}${g.members.length>1?'\n利用率为平均值，显存为总量占比；温度为最高值，功耗为合计。':''}"><strong class="gpu-name">#${esc(g.index)} ${esc(utils.shortName(g.name))}${g.members.length>1?' · '+g.members.length+' 卡':''}</strong><strong class="gpu-total">${num(Number.isFinite(g.total)?g.total/1024:null,1)} GiB</strong></div><div class="gpu-grid"><div><span class="tiny">GPU 利用率</span><div class="value">${num(g.util)}%</div>${bar(g.util)}</div><div><span class="tiny">显存占用</span><div class="value">${num(percent,1)}%</div>${bar(percent,true)}</div></div><span class="tiny gpu-thermal">${g.members.length>1?'最高 ':''}${num(g.temp)}°C · ${g.members.length>1?'合计 ':''}${num(g.power)} W</span></div>`;
+  const percent=memoryPercent(g);
+  return `<div class="gpu"><div class="gpu-title" title="${esc(g.members.map(m=>'#'+m.index+' '+m.name).join('\n'))}${g.members.length>1?'\n利用率为平均值，显存为总量占比；温度为最高值，功耗为合计。':''}"><strong class="gpu-name">#${esc(g.index)} ${esc(utils.shortName(g.name))}${g.members.length>1?' · '+g.members.length+' 卡':''}</strong><strong class="gpu-total">${num(Number.isFinite(g.total)?g.total/1024:null,1)} GiB</strong></div><div class="gpu-grid"><div><span class="tiny">GPU 利用率</span><div class="value">${num(g.util)}%</div>${bar(g.util,false,utilizationColor(g.util))}</div><div><span class="tiny">显存占用</span><div class="value">${num(percent,1)}%</div>${bar(percent,true)}</div></div><span class="tiny gpu-thermal">${g.members.length>1?'最高 ':''}${num(g.temp)}°C · ${g.members.length>1?'合计 ':''}${num(g.power)} W</span></div>`;
+}
+function gpuLights(g) {
+  const memory = memoryPercent(g);
+  const usageLabel = Number.isFinite(g.util) ? num(g.util, 1) + '%' : '未知';
+  const memoryLabel = memory === null ? '未知' : `${num(memory, 1)}% · ${num(g.used / 1024, 1)} / ${num(g.total / 1024, 1)} GiB`;
+  const label = `#${g.index} · GPU 利用率 ${usageLabel} · 显存占用 ${memoryLabel}`;
+  return `<div class="gpu-lights" role="img" aria-label="${esc(label)}" title="${esc(label)}">
+    <span class="gpu-index">#${esc(g.index)}</span>
+    <div class="gpu-lamp-pair">
+      <i class="utilization-lamp" style="--lamp:${utilizationColor(g.util)}"></i>
+      <i class="memory-lamp${memory === null ? ' unavailable' : ''}" style="--fill:${clamp(memory)}%"></i>
+    </div>
+  </div>`;
+}
+function gpuSection(server) {
+  const gpus = server.gpus || [];
+  const minimal = state.config.serverPanelTheme === 'minimal';
+  const grouping = state.config.gpuGrouping[server.alias] || 1;
+  const groups = utils.groupGPUs(gpus, minimal ? 1 : grouping);
+  const heading = [`GPU · ${gpus.length} 张显卡`];
+  let gpuDetails = '';
+  if (minimal && gpus.length) {
+    const models = gpus.map(g => utils.shortName(g.name)?.replace(/^(RTX|GTX) (?=\d)/, '$1'));
+    const modelSet = new Set(models.filter(Boolean));
+    const capacities = gpus.map(g => Number.isFinite(g.total) && g.total > 0 ? Number((g.total / 1024).toFixed(1)) : null);
+    const capacitySet = new Set(capacities.filter(v => v !== null));
+    heading.push(modelSet.size > 1 ? '混合型号' : models.every(Boolean) ? models[0] : '型号未知');
+    heading.push(capacitySet.size > 1 ? '混合容量' : capacities.includes(null) ? '容量未知' : `${capacities[0]} GiB`);
+    gpuDetails = gpus.map((g, i) => `#${g.index} ${models[i] || '型号未知'} · ${capacities[i] === null ? '容量未知' : capacities[i] + ' GiB'}`).join('\n');
+  }
+  const selector = minimal ? '' : `<select data-gpu="${esc(server.alias)}" aria-label="${esc(server.alias)} GPU 显示粒度">${[1,2,4,8].map(n=>`<option value="${n}" ${n===grouping?'selected':''}>${n===1?'单卡':n+' 卡合并'}</option>`).join('')}</select>`;
+  const grid = minimal ? 'gpu-light-grid' : 'gpus';
+  const warning = server.gpu_error ? `<div class="error">${esc(server.gpu_error)}</div>` : '';
+  return `<div class="section-label"><span class="gpu-section-title" title="${esc(gpuDetails)}">${esc(heading.join(' · '))}</span>${selector}</div>${warning}
+  <div class="${grid}"${groups.length ? '' : ' hidden'}>${groups.map(minimal ? gpuLights : gpu).join('')}</div>`;
 }
 function userJobs(s) {
   const rows=utils.summarizeJobs(s.processes||[],s.gpus||[]);
   return `<div class="table-scroll"><table class="user-jobs"><thead><tr><th>用户</th><th>GPU</th><th>显存合计 MiB</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.user)}</td><td>${esc(r.gpuLabel)}</td><td>${r.memory===null?'未知（数据不全）':num(r.memory)}</td></tr>`).join('')||'<tr><td colspan="3">暂无可见计算进程</td></tr>'}</tbody></table></div>`;
 }
+function systemMetrics(s) {
+  return `<div class="metrics"><div><span class="muted">CPU 使用率</span><div class="value">${num(s.cpu_percent,1)}%</div>${bar(s.cpu_percent)}<span class="tiny">${esc(s.cpu_count)} 逻辑核心 · 负载 ${num(s.load?.[0],2)}</span></div><div><span class="muted">内存使用率</span><div class="value">${num(s.memory_percent,1)}%</div>${bar(s.memory_percent,true)}<span class="tiny">${gib(s.memory_used)} / ${gib(s.memory_total)} GiB</span></div></div>`;
+}
 function serverHTML(s) {
-  return `<div class="top"><div><div class="server-heading"><h2>${esc(serverLabel(s.alias))}</h2><button class="server-more" data-more="${esc(s.alias)}" aria-label="${esc(serverLabel(s.alias))} 更多操作" aria-haspopup="menu" title="服务器更多操作">⋯</button></div><span class="tiny">${esc(s.hostname||'等待采集')}</span></div><div><span class="status">${s.monitoringPaused?'Ⅱ 已暂停':s.status==='online'?'● 在线':s.status==='offline'?'● 连接中断':'◌ 连接中'}</span></div></div>${s.error?`<div class="error">数据已过期 / 暂不可用\n${esc(s.error)}</div>`:''}${s.cpu_percent==null?'<div class="empty">等待 SSH 采集。首次连接请查看“连接帮助”。</div>':`<div class="metrics"><div><span class="muted">CPU 使用率</span><div class="value">${num(s.cpu_percent,1)}%</div>${bar(s.cpu_percent)}<span class="tiny">${esc(s.cpu_count)} 逻辑核心 · 负载 ${num(s.load?.[0],2)}</span></div><div><span class="muted">内存使用率</span><div class="value">${num(s.memory_percent,1)}%</div>${bar(s.memory_percent,true)}<span class="tiny">${gib(s.memory_used)} / ${gib(s.memory_total)} GiB</span></div></div>${cores(s)}<div class="section-label"><span>GPU · ${(s.gpus||[]).length} 张显卡</span><select data-gpu="${esc(s.alias)}" aria-label="${esc(s.alias)} GPU 显示粒度">${[1,2,4,8].map(n=>`<option value="${n}" ${n===(state.config.gpuGrouping[s.alias]||1)?'selected':''}>${n===1?'单卡':n+' 卡合并'}</option>`).join('')}</select></div>${s.gpu_error?`<div class="error">${esc(s.gpu_error)}</div>`:''}<div class="gpus">${utils.groupGPUs(s.gpus||[],state.config.gpuGrouping[s.alias]).map(gpu).join('')}</div><div class="section-label">近期趋势 · CPU 绿 / GPU 均值 蓝</div>${chart(s.history)}<details data-details="${esc(s.alias)}" ${expanded.has(s.alias)?'open':''}><summary>GPU 计算进程 · ${(s.processes||[]).length}</summary>${state.config.serverPanelTheme==='compact'?userJobs(s):`<div class="table-scroll"><table><thead><tr><th>GPU</th><th>PID</th><th>用户</th><th>进程</th><th>显存 MiB</th></tr></thead><tbody>${(s.processes||[]).map(p=>`<tr><td>${esc(s.gpus.find(g=>g.uuid===p.uuid)?.index??'—')}</td><td>${esc(p.pid)}</td><td>${esc(p.user||'未知')}</td><td class="name" title="${esc(p.name)}">${esc(String(p.name).split(/[\\/]/).at(-1))}</td><td>${num(p.memory)}</td></tr>`).join('')||'<tr><td colspan="5">暂无可见计算进程</td></tr>'}</tbody></table></div>`}</details><div class="foot">最后成功采集 ${s.updated?new Date(s.updated).toLocaleTimeString():'—'}</div>`}`;
+  const minimal = state.config.serverPanelTheme === 'minimal';
+  return `<div class="top"><div><div class="server-heading"><h2>${esc(serverLabel(s.alias))}</h2><button class="server-more" data-more="${esc(s.alias)}" aria-label="${esc(serverLabel(s.alias))} 更多操作" aria-haspopup="menu" title="服务器更多操作">⋯</button></div><span class="tiny">${esc(s.hostname||'等待采集')}</span></div><div><span class="status">${s.monitoringPaused?'Ⅱ 已暂停':s.status==='online'?'● 在线':s.status==='offline'?'● 连接中断':'◌ 连接中'}</span></div></div>${s.error?`<div class="error">数据已过期 / 暂不可用\n${esc(s.error)}</div>`:''}${s.cpu_percent==null?'<div class="empty">等待 SSH 采集。首次连接请查看“连接帮助”。</div>':`${minimal ? '' : systemMetrics(s)}${cores(s,minimal)}${gpuSection(s)}${recentTrend(s)}<details data-details="${esc(s.alias)}" ${expanded.has(s.alias)?'open':''}><summary>GPU 计算进程 · ${(s.processes||[]).length}</summary>${state.config.serverPanelTheme!=='detailed'?userJobs(s):`<div class="table-scroll"><table><thead><tr><th>GPU</th><th>PID</th><th>用户</th><th>进程</th><th>显存 MiB</th></tr></thead><tbody>${(s.processes||[]).map(p=>`<tr><td>${esc(s.gpus.find(g=>g.uuid===p.uuid)?.index??'—')}</td><td>${esc(p.pid)}</td><td>${esc(p.user||'未知')}</td><td class="name" title="${esc(p.name)}">${esc(String(p.name).split(/[\\/]/).at(-1))}</td><td>${num(p.memory)}</td></tr>`).join('')||'<tr><td colspan="5">暂无可见计算进程</td></tr>'}</tbody></table></div>`}</details><div class="foot">最后成功采集 ${s.updated?new Date(s.updated).toLocaleTimeString():'—'}</div>`}`;
 }
 function selection() {
   document.querySelectorAll('[data-column]').forEach(e=>{const yes=e.dataset.column===selectedColumn;e.classList.toggle('selected',yes);e.setAttribute('aria-pressed',String(yes));});
   document.querySelectorAll('[data-member]').forEach(e=>{const yes=e.dataset.member===selectedMember;e.classList.toggle('selected',yes);e.setAttribute('aria-pressed',String(yes));});
 }
 function render(snapshot) {
+  const activeSummary = document.activeElement.closest('details[data-details] > summary');
+  const activeDetails = activeSummary?.parentElement.dataset.details;
+  for (const details of $('servers').querySelectorAll('details[data-details]')) {
+    if (details.open) expanded.add(details.dataset.details);
+    else expanded.delete(details.dataset.details);
+  }
   state=snapshot;
   if(!state.canRememberPassword && $('connection').open) {
     $('connection-remember').checked=false;$('connection-remember').disabled=true;
@@ -67,7 +143,7 @@ function render(snapshot) {
   }
   const horizontal=state.config.groupOrientation==='horizontal';
   document.body.classList.toggle('horizontal-groups',horizontal);
-  document.body.classList.toggle('compact',state.config.serverPanelTheme==='compact');
+  document.body.classList.toggle('compact',state.config.serverPanelTheme!=='detailed');
   $('layout-hint').textContent=horizontal?'上下滚动切换组 · 左右滚动查看组内服务器':'左右滚动切换列 · 上下滚动查看详情';
   $('order-hint').textContent=horizontal?'标牌从左到右对应各组从上到下 · ← 上移 / → 下移':'点击列标牌，再按 ← / → 调整顺序';
   $('servers').setAttribute('aria-label',horizontal?'服务器横组浏览区域':'服务器竖组浏览区域');
@@ -94,6 +170,9 @@ function render(snapshot) {
     el.classList.toggle('offline',s.status==='offline');
     const html=serverHTML(s); if(el.innerHTML!==html) el.innerHTML=html;
   });
+  if (activeDetails && !activeSummary.isConnected) {
+    $('servers').querySelector(`details[data-details="${CSS.escape(activeDetails)}"] > summary`)?.focus({preventScroll:true});
+  }
 }
 function renderMembers() {
   $('members').innerHTML=draft.members.map(m=>`<button type="button" data-member="${esc(m)}">${esc(serverLabel(m))}</button>`).join('');
@@ -126,7 +205,9 @@ $('connection-form').onsubmit=async event=>{
 $('add').onsubmit=async e=>{e.preventDefault();if(await action({type:'add',alias:$('alias').value})) $('alias').value='';};
 $('pause').onclick=()=>action({type:'pause'});$('refresh').onclick=()=>action({type:'refresh'});
 $('overview').onclick=()=>action({type:'overview',collapsed:!state.config.overviewCollapsed});
-$('layout-toggle').onclick=()=>{$('layout').hidden=!$('layout').hidden;selectedColumn=null;selection();};
+$('layout').addEventListener('toggle',()=>{
+  if (!$('layout').open) { selectedColumn=null; selection(); }
+});
 $('settings-toggle').onclick=()=>$('settings').showModal();$('settings-close').onclick=()=>$('settings').close();
 $('help-toggle').onclick=()=>$('help').showModal();$('help-close').onclick=()=>$('help').close();
 $('create').onclick=()=>edit(null);$('cancel').onclick=()=>$('editor').close();
@@ -159,14 +240,13 @@ document.addEventListener('click',e=>{
   if(b.dataset.remove)action({type:'remove',alias:b.dataset.remove});
 });
 document.addEventListener('change',e=>{if(e.target.dataset.setting){const key=e.target.dataset.setting;const value=key==='coreIDRadix'?Number(e.target.value):e.target.value;e.target.blur();action({type:'display',key,value});}if(e.target.dataset.gpu){e.target.blur();action({type:'gpuSize',alias:e.target.dataset.gpu,size:Number(e.target.value)});}if(e.target.dataset.core){e.target.blur();action({type:'coreSize',alias:e.target.dataset.core,size:Number(e.target.value)});}});
-document.addEventListener('toggle',e=>{if(e.target.dataset.details){if(e.target.open)expanded.add(e.target.dataset.details);else expanded.delete(e.target.dataset.details);}},true);
 document.addEventListener('keydown',async e=>{
   if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
   if(e.target.matches?.('input, textarea, select, [contenteditable=true]'))return;
   if(draft && selectedMember && ['ArrowUp','ArrowDown'].includes(e.key)) {
     e.preventDefault();const i=draft.members.indexOf(selectedMember),j=i+(e.key==='ArrowUp'?-1:1);
     if(i>=0 && j>=0 && j<draft.members.length){[draft.members[i],draft.members[j]]=[draft.members[j],draft.members[i]];renderMembers();document.querySelector('[data-member].selected')?.focus();}
-  } else if(!draft && !$('help').open && !$('settings').open && !$('connection').open && selectedColumn && !$('layout').hidden && ['ArrowLeft','ArrowRight'].includes(e.key)) {
+  } else if(!draft && !$('help').open && !$('settings').open && !$('connection').open && selectedColumn && $('layout').open && ['ArrowLeft','ArrowRight'].includes(e.key)) {
     e.preventDefault();if(busy)return;busy=true;
     await action({type:'move',id:selectedColumn,step:e.key==='ArrowLeft'?-1:1});busy=false;
     document.querySelector('[data-column].selected')?.focus();

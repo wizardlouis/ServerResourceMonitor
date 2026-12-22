@@ -32,7 +32,9 @@ module.exports=async(window,store,vault,apiUrl)=>{
  assert.equal(await run(()=>document.querySelectorAll('.column').length),3);
  assert.equal(await run(()=>document.querySelectorAll('.column')[0].querySelectorAll('.server').length),2);
  assert.equal(await run(()=>document.querySelector('.gpu-total').textContent),'24.0 GiB');
+ assert.equal(await run(()=>document.getElementById('layout').open),false);
  await run(()=>document.getElementById('layout-toggle').click());
+ await waitFor(()=>document.getElementById('layout').open);
  await run(()=>document.querySelector('[data-column="pair"]').click());
  await run(()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true})));
  await waitFor(()=>document.querySelector('[data-column]').dataset.column==='a100');
@@ -74,6 +76,127 @@ module.exports=async(window,store,vault,apiUrl)=>{
  await waitFor(()=>document.querySelectorAll('[data-alias="demo-a100"] .gpu').length===1);
  assert.equal(await run(()=>document.querySelector('[data-alias="demo-a100"] .gpu-total').textContent),'640.0 GiB');
  assert.equal(store.config.gpuGrouping['demo-small'],1);
+ const setPanelTheme = value => window.webContents.executeJavaScript(`(()=>{
+  const select = document.querySelector('[data-setting="serverPanelTheme"]');
+  select.value = ${JSON.stringify(value)};
+  select.dispatchEvent(new Event('change',{bubbles:true}));
+ })()`);
+ await run(()=>document.getElementById('settings-toggle').click());
+ await setPanelTheme('minimal');
+ await waitFor(()=>document.querySelectorAll('[data-alias="demo-a100"] .gpu-lights').length===8);
+ await run(()=>document.getElementById('settings-close').click());
+ const lights = await run(()=>{
+  const server = document.querySelector('[data-alias="demo-large"]');
+  const lamps = [...server.querySelectorAll('.gpu-lights')];
+  return {
+   heading: server.querySelector('.gpu-section-title').textContent,
+   labels: lamps.map(e=>e.querySelector('.gpu-index').textContent),
+   grouping: !!server.querySelector('[data-gpu]'),
+   fills: lamps.slice(0,3).map(e=>e.querySelector('.memory-lamp').style.getPropertyValue('--fill')),
+   unavailable: lamps[2].querySelector('.memory-lamp').classList.contains('unavailable'),
+   colors: lamps.slice(0,3).map(e=>e.querySelector('.utilization-lamp').style.getPropertyValue('--lamp'))
+  };
+ });
+ assert.equal(lights.heading,'GPU · 10 张显卡 · RTX4090 · 24 GiB');
+ assert.deepEqual(lights.labels,Array.from({length:10},(_,i)=>'#'+i));
+ assert.equal(lights.grouping,false);
+ assert.deepEqual(lights.fills,['0%','100%','0%']);
+ assert.equal(lights.unavailable,true);
+ assert.deepEqual(lights.colors,['hsl(120 75% 48%)','hsl(0 75% 48%)','#697484']);
+ assert.equal(new (require('../desktop/store.cjs').Store)(store.filename).config.serverPanelTheme,'minimal');
+ const trendState = ()=>{
+  const server = document.querySelector('[data-alias="demo-large"]');
+  const details = server.querySelector('.recent-trend');
+  const processes = server.querySelector('details[data-details="demo-large"]');
+  return {
+   trend: details.open,
+   processes: processes.open,
+   anotherTrend: document.querySelector('[data-alias="demo-small"] .recent-trend').open,
+   trendFocused: details.querySelector('summary') === document.activeElement
+  };
+ };
+ assert.deepEqual(await run(trendState), {trend:false, processes:false, anotherTrend:false, trendFocused:false});
+ await run(()=>{
+  const server = document.querySelector('[data-alias="demo-large"]');
+  const trend = server.querySelector('.recent-trend summary');
+  trend.click();
+  server.querySelector('details[data-details="demo-large"] > summary').click();
+  trend.focus();
+  trend.dataset.beforeRefresh = '1';
+  return window.monitor.action({type:'refresh'});
+ });
+ await waitFor(()=>!document.querySelector('[data-before-refresh]'));
+ assert.deepEqual(await run(trendState), {trend:true, processes:true, anotherTrend:false, trendFocused:true});
+ await run(()=>{
+  document.querySelector('[data-alias="demo-large"] .recent-trend summary').click();
+  return window.monitor.action({type:'refresh'});
+ });
+ await waitFor(()=>!document.querySelector('[data-alias="demo-large"] .recent-trend').open);
+ assert.deepEqual(await run(trendState), {trend:false, processes:true, anotherTrend:false, trendFocused:true});
+ await run(()=>document.querySelector('details[data-details="demo-large"] > summary').click());
+ const minimalMemory = () => {
+  const server = document.querySelector('[data-alias="demo-large"]');
+  const bar = server.querySelector('.system-memory');
+  const selector = server.querySelector('[data-core]');
+  const memoryRect = bar.getBoundingClientRect();
+  const selectRect = selector.getBoundingClientRect();
+  return {
+   standalone: !!server.querySelector('.metrics'),
+   text: bar.querySelector('strong').textContent,
+   total: bar.querySelector('.system-memory-total').textContent,
+   fill: bar.querySelector('.bar.blue i').style.width,
+   paired: memoryRect.right < selectRect.left && memoryRect.top < selectRect.bottom && selectRect.top < memoryRect.bottom,
+   overflow: server.querySelector('.core-header').scrollWidth > server.querySelector('.core-header').clientWidth
+  };
+ };
+ const expectedMemory = {standalone: false, text: '25.0%', total: '128 GiB', fill: '25%', paired: true, overflow: false};
+ assert.deepEqual(await run(minimalMemory), expectedMemory);
+ assert.equal(await run(()=>document.querySelector('[data-alias="demo-small-2"] .system-memory strong').textContent),'25.0%');
+ const gpuAlignment = () => {
+  const server = document.querySelector('[data-alias="demo-large"]');
+  const grid = server.querySelector('.gpu-light-grid');
+  const cards = Array.from(grid.children);
+  const center = el => {
+   const rect = el.getBoundingClientRect();
+   return rect.left + rect.width / 2;
+  };
+  const cpu = Array.from(server.querySelectorAll('.core .lamp')).slice(0, 16).map(center);
+  const gpu = cards.map(card => Array.from(card.querySelectorAll('.gpu-lamp-pair i')).map(center));
+  return {
+   rowSizes: Array.from(new Set(cards.map(card => card.offsetTop)), top => cards.filter(card => card.offsetTop === top).length),
+   aligned: gpu.every(([left, right], i) => {
+    const col = (i % 8) * 2;
+    return Math.abs((left + right) / 2 - (cpu[col] + cpu[col + 1]) / 2) < 0.1;
+   }),
+   grouped: gpu.every(([left, right], i) => {
+    const col = (i % 8) * 2;
+    const outside = [cpu[col - 1], cpu[col + 2]].filter(Number.isFinite);
+    const nearestCPU = Math.min(...outside.flatMap(x => [Math.abs(x - left), Math.abs(x - right)]));
+    const nextGPU = i % 8 < 7 ? gpu[i + 1]?.[0] : undefined;
+    return right - left < nearestCPU && (nextGPU === undefined || right - left < nextGPU - right);
+   }),
+   fits: grid.scrollWidth === grid.clientWidth
+  };
+ };
+ const expectedAlignment = {rowSizes: [8, 2], aligned: true, grouped: true, fits: true};
+ assert.deepEqual(await run(gpuAlignment), expectedAlignment);
+ const originalBounds = window.getBounds();
+ window.setContentSize(480, 700);
+ await waitFor(()=>innerWidth===480);
+ assert.deepEqual(await run(minimalMemory), expectedMemory);
+ assert.deepEqual(await run(gpuAlignment), expectedAlignment);
+ window.setBounds(originalBounds);
+ await run(()=>document.getElementById('settings-toggle').click());
+ await setPanelTheme('detailed');
+ await waitFor(()=>!document.body.classList.contains('compact') && document.querySelector('.gpu'));
+ assert.equal(await run(()=>!!document.querySelector('.metrics') && !document.querySelector('.system-memory')),true);
+ assert.equal(await run(()=>document.querySelector('[data-alias="demo-large"] .gpu:nth-child(2) .bar i').style.backgroundColor),'rgb(214, 31, 31)');
+ await setPanelTheme('compact');
+ await waitFor(()=>document.body.classList.contains('compact') && document.querySelector('.gpu'));
+ assert.equal(await run(()=>!!document.querySelector('.metrics') && !document.querySelector('.system-memory')),true);
+ assert.equal(await run(()=>document.querySelector('[data-alias="demo-large"] .gpu:nth-child(2) .bar i').style.backgroundColor),'rgb(214, 31, 31)');
+ assert.equal(await run(()=>document.querySelector('[data-alias="demo-a100"] [data-gpu]').value),'8');
+ await run(()=>document.getElementById('settings-close').click());
  await run(()=>document.querySelector('[data-column="pair"]').click());
  await run(()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true})));
  assert.equal(store.config.columns[0].id,'pair');
@@ -129,7 +252,13 @@ module.exports=async(window,store,vault,apiUrl)=>{
  assert.ok((await apiSnapshot()).servers.every(s=>s.status==='paused'));
  await run(()=>document.getElementById('pause').click());
  await run(()=>document.getElementById('layout-toggle').click());
- await waitFor(()=>!document.getElementById('editor').open && document.getElementById('layout').hidden);
+ await waitFor(()=>!document.getElementById('editor').open && !document.getElementById('layout').open);
+ await run(()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true})));
+ assert.equal(store.config.columns[0].id,'pair');
+ await run(()=>document.getElementById('layout-toggle').click());
+ await waitFor(()=>document.getElementById('layout').open && !document.querySelector('[data-column].selected'));
+ await run(()=>document.getElementById('layout-toggle').click());
+ await waitFor(()=>!document.getElementById('layout').open);
  await run(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
  await new Promise(resolve=>setTimeout(resolve,300));
  const dir=path.resolve('smoke-output');fs.mkdirSync(dir,{recursive:true});

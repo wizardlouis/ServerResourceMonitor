@@ -1,10 +1,10 @@
 # 服务器资源监控器
 
-跨平台本地桌面客户端，通过系统 SSH 实时查看多台 Linux 服务器的 CPU、内存、GPU 和进程。支持服务器横组 / 竖组、简略面板、多 GPU 合并、自定义组名及键盘排序。
+跨平台本地桌面客户端，通过系统 SSH 实时查看多台 Linux 服务器的 CPU、内存、GPU 和进程。支持服务器横组 / 竖组、详细 / 简略 / 极简面板、多 GPU 合并、自定义组名及键盘排序。
 
 ## 下载
 
-在 [GitHub Releases](https://github.com/wizardlouis/ServerResourceMonitor/releases) 下载 v1.0.5：
+在 [GitHub Releases](https://github.com/wizardlouis/ServerResourceMonitor/releases) 下载 v1.0.6。
 
 | 系统 | 下载 |
 |---|---|
@@ -13,7 +13,7 @@
 | Windows 10/11 · x64 | win-x64.exe |
 | Ubuntu 24.04 / 现代 Linux · x64 | linux-x64.AppImage 或 deb |
 
-文件名前缀为 ServerResourceMonitor-1.0.5-。应用未进行商业代码签名或 Apple 公证。Linux AppImage 可能需要 FUSE 兼容组件，deb 适用于 Debian/Ubuntu 系列。暂不提供 Windows/Linux ARM 或 32 位安装包。
+文件名前缀为 ServerResourceMonitor-1.0.6-。应用未进行商业代码签名或 Apple 公证。Linux AppImage 可能需要 FUSE 兼容组件，deb 适用于 Debian/Ubuntu 系列。暂不提供 Windows/Linux ARM 或 32 位安装包。
 
 ## 使用
 
@@ -21,7 +21,8 @@
 2. 在本机 SSH 配置中添加 Host 别名。Windows 配置为 `%USERPROFILE%\.ssh\config`，macOS/Linux 为 `~/.ssh/config`。
 3. 先用系统终端执行 `ssh 别名`，核对主机指纹，配置公钥或 ssh-agent 免交互认证。
 4. 启动应用，添加别名。服务器须为 Linux + Python 3；NVIDIA GPU 指标需要 nvidia-smi。
-5. “分组与顺序”可创建/编辑/解散分组。选择列标牌按左右键移动，编辑组内成员时按上下键排序。
+5. 展开“分组与顺序”可创建、编辑或解散分组。选择列标牌按左右键移动，编辑组内成员时按上下键排序。
+6. 在“设置 → 服务器面板”选择极简模式，查看逐卡 GPU 双灯和整机内存条。展开每台服务器的“近期趋势”可查看 CPU 与 GPU 曲线。
 
 每 5 秒独立采集，超时 18 秒；CPU 核心使用率来自约 0.4 秒采样窗口。暂停时正在进行的采集仍可能完成。离线显示最后数据和错误，不计入在线汇总。趋势保留最近 120 次成功采样，退出清空。关闭最后一个窗口即退出并停止 SSH 采集。
 
@@ -83,3 +84,7 @@ v1.0.3 新增账号密码连接、系统保护的密码保存、会话模式及�
 
 - [v1.0.3 发布说明](RELEASE_NOTES_1.0.3.md)
 - [v1.0.3 开发记录](docs/DEVELOPMENT-v1.0.3.md)
+
+## v1.0.6 跨平台更新
+
+新增极简面板，支持逐卡 GPU 双灯与整机内存条。近期趋势与分组排序面板默认折叠。详见 [v1.0.6 发布说明](RELEASE_NOTES_1.0.6.md)。
