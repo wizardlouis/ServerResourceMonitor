@@ -11,13 +11,21 @@ test('1.0.1 config upgrades safely; display settings persist independently',()=>
   fs.writeFileSync(file,JSON.stringify({version:1,servers:['A','B'],coreGrouping:{A:8},overviewCollapsed:true}));
   const store=new Store(file);
   assert.equal(store.config.coreGrouping.A,8);assert.equal(store.config.overviewCollapsed,true);
-  assert.equal(store.config.coreIDRadix,10);assert.equal(store.config.serverPanelTheme,'detailed');assert.equal(store.config.groupOrientation,'vertical');
-  for(const [key,value] of [['coreIDRadix',16],['serverPanelTheme','compact'],['groupOrientation','horizontal']])store.update({type:'display',key,value});
+  assert.equal(store.config.coreIDRadix,10);assert.equal(store.config.serverPanelTheme,'minimal');assert.equal(store.config.groupOrientation,'vertical');
+  assert.equal(store.config.displayMotion,'static');
+  assert.equal(store.config.gpuDisplayStyle,'ring');
+  for(const [key,value] of [['coreIDRadix',16],['serverPanelTheme','compact'],['groupOrientation','horizontal'],['displayMotion','animated'],['gpuDisplayStyle','lamp']])store.update({type:'display',key,value});
   store.update({type:'gpuSize',alias:'A',size:8});
   const reloaded=new Store(file);assert.deepEqual(reloaded.config,store.config);assert.equal(reloaded.config.gpuGrouping.B,1);
+  assert.equal(reloaded.config.serverPanelTheme,'compact');assert.equal(reloaded.config.gpuDisplayStyle,'lamp');
+  const blank=new Store(path.join(dir,'fresh.json'));
+  assert.equal(blank.config.serverPanelTheme,'minimal');assert.equal(blank.config.gpuDisplayStyle,'ring');
   for(const a of [{type:'display',key:'servers',value:[]},{type:'display',key:'__proto__',value:{}},{type:'display',key:'coreIDRadix',value:2},{type:'gpuSize',alias:'A',size:16},{type:'gpuSize',alias:'missing',size:2}])assert.throws(()=>store.update(a));
   assert.equal(mutate(store.config,{type:'remove',alias:'A'}).gpuGrouping.A,undefined);
-  const bad=normalize({servers:['A'],coreIDRadix:2,serverPanelTheme:'x',groupOrientation:'x',gpuGrouping:{A:16}});
+  const bad=normalize({servers:['A'],coreIDRadix:2,serverPanelTheme:'x',groupOrientation:'x',displayMotion:'x',gpuDisplayStyle:'x',gpuGrouping:{A:16}});
+  assert.equal(bad.displayMotion,'static');
+  assert.equal(bad.serverPanelTheme,'minimal');
+  assert.equal(bad.gpuDisplayStyle,'ring');
   assert.equal(bad.coreIDRadix,10);assert.equal(bad.gpuGrouping.A,1);
  } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });

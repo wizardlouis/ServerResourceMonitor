@@ -4,16 +4,16 @@
 
 ## 下载
 
-在 [GitHub Releases](https://github.com/wizardlouis/ServerResourceMonitor/releases) 下载 v1.0.6。
+在 [GitHub Releases](https://github.com/wizardlouis/ServerResourceMonitor/releases) 下载 v1.0.7。
 
 | 系统 | 下载 |
 |---|---|
 | macOS 13+ · Apple Silicon | mac-arm64.dmg 或 zip |
 | macOS 13+ · Intel | mac-x64.dmg 或 zip |
 | Windows 10/11 · x64 | win-x64.exe |
-| Ubuntu 24.04 / 现代 Linux · x64 | linux-x64.AppImage 或 deb |
+| Ubuntu 24.04 / 现代 Linux · x64 | linux-x86_64.AppImage 或 linux-amd64.deb |
 
-文件名前缀为 ServerResourceMonitor-1.0.6-。应用未进行商业代码签名或 Apple 公证。Linux AppImage 可能需要 FUSE 兼容组件，deb 适用于 Debian/Ubuntu 系列。暂不提供 Windows/Linux ARM 或 32 位安装包。
+文件名前缀为 ServerResourceMonitor-1.0.7-。应用未进行商业代码签名或 Apple 公证。Linux AppImage 可能需要 FUSE 兼容组件，deb 适用于 Debian/Ubuntu 系列。暂不提供 Windows/Linux ARM 或 32 位安装包。
 
 ## 使用
 
@@ -22,7 +22,7 @@
 3. 先用系统终端执行 `ssh 别名`，核对主机指纹，配置公钥或 ssh-agent 免交互认证。
 4. 启动应用，添加别名。服务器须为 Linux + Python 3；NVIDIA GPU 指标需要 nvidia-smi。
 5. 展开“分组与顺序”可创建、编辑或解散分组。选择列标牌按左右键移动，编辑组内成员时按上下键排序。
-6. 在“设置 → 服务器面板”选择极简模式，查看逐卡 GPU 双灯和整机内存条。展开每台服务器的“近期趋势”可查看 CPU 与 GPU 曲线。
+6. 在“设置 → 服务器面板”选择极简模式，查看 GPU 双环仪表、存储双环与整机内存条，也可切回逐卡指示灯。展开每台服务器的“近期趋势”可查看 CPU 与 GPU 曲线。
 
 每 5 秒独立采集，超时 18 秒；CPU 核心使用率来自约 0.4 秒采样窗口。暂停时正在进行的采集仍可能完成。离线显示最后数据和错误，不计入在线汇总。趋势保留最近 120 次成功采样，退出清空。关闭最后一个窗口即退出并停止 SSH 采集。
 
@@ -88,3 +88,14 @@ v1.0.3 新增账号密码连接、系统保护的密码保存、会话模式及�
 ## v1.0.6 跨平台更新
 
 新增极简面板，支持逐卡 GPU 双灯与整机内存条。近期趋势与分组排序面板默认折叠。详见 [v1.0.6 发布说明](RELEASE_NOTES_1.0.6.md)。
+
+## v1.0.7 跨平台更新
+
+v1.0.6 及更早版本需手动升级一次。详见 [v1.0.7 发布说明](RELEASE_NOTES_1.0.7.md)。
+
+- Linux 本地块设备按设备去重。极简模式显示存储双环，其他模式展开「存储」查看各挂载点。点击复制完整路径，按住 Shift 点击追加路径。
+
+- 「设置 → 软件更新」默认每天检查一次本项目的 GitHub 最新正式版。GitHub API 限流或不可用时自动改查本项目官方发布页，限流期内手动检查和重启也会优先使用发布页。两条路径都失败时显示检查失败，自动检查将在一小时后重试。关闭自动检查后仍可手动检查。选择「暂不更新」会跳过该版本的自动提醒，仍可手动重新查看。
+- 跨版本说明取最近 100 条 Release 内的正式版本，历史列表不可用时只显示最新版说明。发布页模式从对应标签读取发布说明，按该版本的 SHA256SUMS.txt 和安装包响应长度校验。确认后下载对应平台的软件包并核对 GitHub 返回的文件长度及 SHA-256。没有匹配包或校验摘要时不允许安装。校验依赖 GitHub 和仓库发布权限，未引入独立发行者签名。
+- macOS 使用 ZIP，验证应用标识、版本和代码签名，安装目录须可写。Linux AppImage 使用原路径替换。Windows EXE 和 Linux DEB 调用系统安装器，仍需按系统提示确认。更新会短暂中断采集。
+- 「设置 → 使用时长」只显示本机所有已记录版本的累计运行时间。在同一系统账户下正常覆盖升级会沿用已有记录。计时含后台及暂停采集，不含系统挂起。每分钟、休眠及正常退出时保存到配置目录内的 usage.json。异常断电可能损失最后一分钟。桌面应用不上传时长。

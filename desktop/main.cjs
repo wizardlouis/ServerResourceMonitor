@@ -18,6 +18,16 @@ if (testing) app.disableHardwareAcceleration();
 let store, vault, window, timer, resourceApi, rememberAvailable=null, connectionBusy=false, pendingConnection, paused = false, stopped = false;
 const records = new Map(), running = new Map();
 const pausedServers = new Set();
+let clipboardQueue = Promise.resolve();
+function writeClipboard(text, append = false) {
+  // Keep successive read/modify/write operations in click order, even if a write fails.
+  const operation = clipboardQueue.then(async () => {
+    const value = append ? `${await clipboard.readText()}+${text}` : text;
+    await clipboard.writeText(value);
+  });
+  clipboardQueue = operation.catch(() => {});
+  return operation;
+}
 function snapshot() {
   return {config: {...store.config,passwordConnections:Object.fromEntries(Object.entries(store.config.passwordConnections).map(([id,p])=>[id,{address:p.address,port:p.port,username:p.username,remember:p.remember}]))}, canRememberPassword: rememberAvailable !== false, servers: store.config.servers.map(alias => ({alias, status: 'loading', history: [], ...records.get(alias), monitoringPaused:pausedServers.has(alias)})), paused, error: store.error, imported: store.imported, platform: process.platform, version: app.getVersion()};
 }
@@ -120,17 +130,26 @@ else app.whenReady().then(async () => {
   window.webContents.on('will-navigate', e => e.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   const authorized = event => event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame;
+  const updates=require('./maintenance.cjs')({dir,window,authorized,testing});
   ipcMain.handle('state', event => { if (!authorized(event)) throw Error('非法请求'); return snapshot(); });
   ipcMain.handle('action', async (event, action) => {
     if (!authorized(event)) throw Error('非法请求');
     try {
+      if (action?.type === 'storage-copy') {
+        const {alias, mount, append} = action;
+        const volumes = store.config.servers.includes(alias) ? records.get(alias)?.storage : null;
+        const volume = volumes?.find(item => item.mount === mount);
+        if (!volume || typeof mount !== 'string' || !mount.startsWith('/')) throw Error('存储挂载点已不可用');
+        await writeClipboard(volume.mount, append === true);
+        return {ok:true};
+      }
       if (['server-refresh','server-pause','server-copy','server-group'].includes(action?.type)) {
         const alias=action.alias;
         if(!store.config.servers.includes(alias))throw Error('服务器不存在');
         if(action.type==='server-copy') {
           const profile=store.config.passwordConnections[alias];
           const command=profile?`ssh -p ${profile.port} ${profile.username}@${profile.address}`:`ssh ${alias}`;
-          clipboard.writeText(command);return {ok:true};
+          await writeClipboard(command);return {ok:true};
         }
         if(action.type==='server-group') {
           const target=store.config.columns.find(c=>c.id===action.id);
@@ -178,6 +197,7 @@ else app.whenReady().then(async () => {
   ]));
   app.on('second-instance', () => { if (window.isMinimized()) window.restore(); window.show(); window.focus(); });
   await window.loadFile(page);
+  updates.start();
   if(!testing) {
     if(savedWindow.fullscreen)window.setFullScreen(true);
     else if(savedWindow.maximized)window.maximize();

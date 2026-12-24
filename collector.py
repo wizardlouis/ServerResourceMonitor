@@ -4,6 +4,7 @@ import io
 import json
 import os
 import pwd
+import re
 import socket
 import subprocess
 import time
@@ -51,6 +52,61 @@ def process_user(pid):
     return None
 
 
+SYSTEM_MOUNTS = {'/', '/boot', '/boot/efi', '/var'}
+MOUNT_ESCAPE = re.compile(r'\\([0-7]{3})')
+
+
+def mount_path(field):
+    return MOUNT_ESCAPE.sub(lambda match: chr(int(match[1], 8)), field)
+
+
+def storage_mounts(mountinfo):
+    """Select one visible mount per local block-backed filesystem."""
+    mounts = {}
+    for line in mountinfo:
+        fields = line.partition(' - ')[0].split()
+        if len(fields) < 6:
+            continue
+        device = fields[2]
+        root, path = map(mount_path, fields[3:5])
+        device_path = '/sys/dev/block/' + device
+        if not os.path.exists(device_path) or os.path.exists(device_path + '/loop'):
+            continue
+        # Prefer system paths and mounts of the whole filesystem over bind aliases.
+        priority = (path not in SYSTEM_MOUNTS, root != '/', len(path), path)
+        if device not in mounts or priority < mounts[device][0]:
+            mounts[device] = (priority, path)
+    return {device: mount[1] for device, mount in mounts.items()}
+
+
+def collect_storage():
+    try:
+        with open('/proc/self/mountinfo', encoding='utf-8', errors='surrogateescape') as mountinfo:
+            mounts = storage_mounts(mountinfo)
+    except OSError:
+        return None
+
+    volumes = []
+    for device, path in mounts.items():
+        volume = dict(mount=path, group='system' if path in SYSTEM_MOUNTS else 'data', total=None, used=None)
+        try:
+            fd = os.open(path, os.O_PATH | os.O_DIRECTORY)
+            try:
+                dev = os.fstat(fd).st_dev
+                if device != '{}:{}'.format(os.major(dev), os.minor(dev)):
+                    continue  # The mount changed after reading the table.
+                stats = os.fstatvfs(fd)
+                if stats.f_blocks > 0 and stats.f_frsize > 0:
+                    volume['total'] = stats.f_blocks * stats.f_frsize
+                    volume['used'] = (stats.f_blocks - stats.f_bfree) * stats.f_frsize
+            finally:
+                os.close(fd)
+        except OSError:
+            pass  # Keep unavailable volumes distinct from empty filesystems.
+        volumes.append(volume)
+    return volumes
+
+
 def collect():
     a = cpu()
     time.sleep(0.4)
@@ -65,7 +121,7 @@ def collect():
     result = dict(hostname=socket.gethostname(), cpu_percent=utilization(a.get('cpu'), b.get('cpu')) or 0.0,
                   cpu_count=os.cpu_count(), cpu_cores=[dict(id=int(key[3:]), percent=utilization(a.get(key), b[key])) for key in sorted((key for key in b if key != 'cpu'), key=lambda key: int(key[3:]))], load=list(os.getloadavg()), memory_total=total,
                   memory_used=total-available, memory_percent=round(100*(total-available)/total,1),
-                  gpus=[], processes=[], gpu_error=None, processes_available=False)
+                  gpus=[], processes=[], gpu_error=None, processes_available=False, storage=collect_storage())
     keys = ['index', 'name', 'uuid', 'utilization.gpu', 'memory.used', 'memory.total', 'temperature.gpu', 'power.draw', 'power.limit']
     try:
         output = subprocess.check_output(['nvidia-smi', '--query-gpu='+','.join(keys), '--format=csv,noheader,nounits'], stderr=subprocess.STDOUT, timeout=5).decode()
