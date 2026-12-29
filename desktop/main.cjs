@@ -31,7 +31,24 @@ function writeClipboard(text, append = false) {
 function snapshot() {
   return {config: {...store.config,passwordConnections:Object.fromEntries(Object.entries(store.config.passwordConnections).map(([id,p])=>[id,{address:p.address,port:p.port,username:p.username,remember:p.remember}]))}, canRememberPassword: rememberAvailable !== false, servers: store.config.servers.map(alias => ({alias, status: 'loading', history: [], ...records.get(alias), monitoringPaused:pausedServers.has(alias)})), paused, error: store.error, imported: store.imported, platform: process.platform, version: app.getVersion()};
 }
-function broadcast() { if (window && !window.isDestroyed()) window.webContents.send('snapshot', snapshot()); }
+// One invalidation may be outstanding. The renderer pulls the newest state at paint time.
+let notified = false;
+function broadcast() {
+  if (stopped || notified || !window || window.isDestroyed() || window.webContents.isCrashed()) return;
+  notified = true;
+  window.webContents.send('snapshot');
+}
+// User actions commit before their IPC reply, so keyboard navigation sees the new layout.
+function publishAction() {
+  if (!stopped && !window.isDestroyed() && !window.webContents.isCrashed()) {
+    window.webContents.send('action-state', snapshot());
+  }
+}
+function cancelJob(alias) {
+  const job = running.get(alias);
+  running.delete(alias);
+  job?.cancel();
+}
 function collectorScript() { return fs.readFileSync(app.isPackaged ? path.join(process.resourcesPath, 'collector.py') : path.join(__dirname, '..', 'collector.py'), 'utf8'); }
 async function connectServer(action) {
   if(connectionBusy)throw Error('正在验证连接，请稍候');
@@ -59,7 +76,7 @@ async function connectServer(action) {
     if(old)next.columns=next.columns.map(c=>c.members.length===1 && c.members[0]===id && c.name===title(old)?{...c,name:title(p)}:c);
     else next.columns.push({id:randomUUID(),name:title(p),members:[id]});
     store.save(normalize(next));
-    const runningJob=running.get(id);running.delete(id);runningJob?.cancel();
+    cancelJob(id);
     records.set(id,{...data,history:[],status:'online',updated:Date.now()});
     if(old)try{vault.remove(old.credentialID);}catch{store.error='连接已更新，但旧密码记录未能清理，请检查配置目录权限';}
   } catch(error) {
@@ -124,6 +141,21 @@ else app.whenReady().then(async () => {
     const value={...bounds,displayID:screen.getDisplayMatching(window.getBounds()).id,fullscreen:window.isFullScreen(),maximized:window.isMaximized()};
     try{fs.writeFileSync(windowStatePath,JSON.stringify(value),{mode:0o600});}catch{}
   }
+  let recoveryTimes = [];
+  window.webContents.on('render-process-gone', (_event, {reason}) => {
+    if (testing || stopped || window.isDestroyed() || reason === 'clean-exit') return;
+    const now = Date.now();
+    recoveryTimes = recoveryTimes.filter(t => now-t < 60000);
+    console.error('Renderer exited:', reason);
+    if (recoveryTimes.length >= 2) {
+      require('electron').dialog.showErrorBox('界面恢复已暂停', '界面多次异常退出。请使用菜单重新载入或重启应用。');
+      return;
+    }
+    recoveryTimes.push(now);
+    setTimeout(() => {
+      if (!stopped && !window.isDestroyed() && window.webContents.isCrashed()) window.reload();
+    }, 1000).unref();
+  });
   window.on('close',saveWindowState);
   for(const event of ['moved','resized','enter-full-screen','leave-full-screen','maximize','unmaximize'])window.on(event,saveWindowState);
   window.webContents.setWindowOpenHandler(() => ({action:'deny'}));
@@ -131,7 +163,11 @@ else app.whenReady().then(async () => {
   window.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
   const authorized = event => event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame;
   const updates=require('./maintenance.cjs')({dir,window,authorized,testing});
-  ipcMain.handle('state', event => { if (!authorized(event)) throw Error('非法请求'); return snapshot(); });
+  if (app.isPackaged && !testing) ipcMain.once('first-render',event=>{
+    if (authorized(event)) require('./install-update.cjs').confirmUpdate(app,dir)
+      .catch(e=>console.warn('Backup cleanup deferred:',e.message));
+  });
+  ipcMain.handle('state', event => { if (!authorized(event)) throw Error('非法请求'); notified = false; return snapshot(); });
   ipcMain.handle('action', async (event, action) => {
     if (!authorized(event)) throw Error('非法请求');
     try {
@@ -156,12 +192,12 @@ else app.whenReady().then(async () => {
           if(!target)throw Error('分组不存在');
           store.update({type:'edit',id:target.id,name:target.name,members:[...new Set([...target.members,alias])]});
         } else {
-          const job=running.get(alias);running.delete(alias);job?.cancel();
+          cancelJob(alias);
           if(action.type==='server-pause') {
             if(pausedServers.has(alias))pausedServers.delete(alias);else pausedServers.add(alias);
           } else { pausedServers.delete(alias);const record=records.get(alias);if(record)record.authenticationBlocked=false; }
         }
-        broadcast();refresh(alias);return {ok:true};
+        publishAction();refresh(alias);return {ok:true};
       } else if (action?.type === 'fullscreen') { window.setFullScreen(!window.isFullScreen()); return {ok:true}; }
       else if (action?.type === 'ssh-read') {
         if (!store.config.servers.includes(action.alias)) throw Error('服务器不存在');
@@ -169,26 +205,32 @@ else app.whenReady().then(async () => {
       } else if (action?.type === 'ssh-save' || action?.type === 'ssh-restore') {
         if (!store.config.servers.includes(action.alias)) throw Error('服务器不存在');
         const saved = action.type === 'ssh-save' ? sshConfig.save(action) : (sshConfig.restore(action), {});
-        const job = running.get(action.alias);
-        if(job) { running.delete(action.alias); job.cancel(); }
-        records.delete(action.alias);
+        const {alias} = action;
+        cancelJob(alias);
+        records.delete(alias);
+        const job = collect(alias, collectorScript());
+        running.set(alias, job);
         try {
-          const metrics = await collect(action.alias, collectorScript()).promise;
-          records.set(action.alias,{...metrics,status:'online',updated:Date.now(),history:[]});
-          broadcast();
+          const metrics = await job.promise;
+          if (stopped || running.get(alias) !== job) throw Error('验证已取消');
+          records.set(alias,{...metrics,status:'online',updated:Date.now(),history:[]});
           return {ok:true,...saved,verified:true};
-        } catch(e) { refresh(); return {ok:true,...saved,verified:false,error:e.message}; }
+        } catch(e) {
+          return {ok:true,...saved,verified:false,error:e.message};
+        } finally {
+          if (running.get(alias) === job) { running.delete(alias); broadcast(); }
+        }
       } else if (action?.type === 'connect') await connectServer(action);
       else if (action?.type === 'pause') paused = !paused;
       else if (action?.type !== 'refresh') {
         const removed=action?.type==='remove'?store.config.passwordConnections[action.alias]:null;
         store.update(action);
         if(removed)try{vault.remove(removed.credentialID);}catch{store.error='监控已移除，但密码记录未能清理，请检查配置目录权限';}
-        for (const [alias, job] of running) if (!store.config.servers.includes(alias)) { running.delete(alias); job.cancel(); }
+        for (const alias of running.keys()) if (!store.config.servers.includes(alias)) cancelJob(alias);
         for (const alias of records.keys()) if (!store.config.servers.includes(alias)) records.delete(alias);
         for (const alias of pausedServers) if (!store.config.servers.includes(alias)) pausedServers.delete(alias);
       }
-      broadcast(); refresh(); return {ok:true};
+      publishAction(); refresh(); return {ok:true};
     } catch (e) { return {ok:false, error:e.message}; }
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
@@ -244,4 +286,4 @@ else app.whenReady().then(async () => {
   }
 });
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { stopped = true; clearInterval(timer); resourceApi?.close(); for (const job of running.values()) job.cancel(); pendingConnection?.cancel(); vault?.clearSession(); });
+app.on('before-quit', event => { if (event.defaultPrevented) return; stopped = true; clearInterval(timer); resourceApi?.close(); for (const job of running.values()) job.cancel(); pendingConnection?.cancel(); vault?.clearSession(); });

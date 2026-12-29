@@ -5,6 +5,13 @@ const {normalize,mutate}=require('../desktop/model.cjs');
 const {Vault}=require('../desktop/vault.cjs');
 const {collectPassword}=require('../desktop/password-collector.cjs');
 const {sshFixture}=require('./ssh-fixture.cjs');
+const {EventEmitter}=require('node:events');
+class MockPasswordClient extends EventEmitter {
+ constructor() { super(); this.destroyed=false; this.stream=null; }
+ connect(options) { this.options=options; setImmediate(()=>{ if (options.hostVerifier) options.hostVerifier('a'.repeat(64)); this.emit('ready'); }); }
+ exec(_command, callback) { this.stream=new EventEmitter(); this.stream.stderr=new EventEmitter(); this.stream.end=()=>{}; callback(null,this.stream); }
+ destroy() { this.destroyed=true; this.emit('close'); }
+}
 test('endpoint defaults, IPv6, validation and credential references',()=>{
  assert.deepEqual(endpoint({address:' example.org ',username:'demo'}),{address:'example.org',username:'demo',port:22});
  assert.equal(endpoint({address:'[2001:db8::1]',username:'demo',port:'2222'}).address,'2001:db8::1');
@@ -51,4 +58,35 @@ test('real SSH invalid data, timeout and cancellation',async()=>{
   await assert.rejects(collectPassword(slow.profile,slow.password,'fixture',{timeout:500}).promise,{code:'TIMEOUT'});
   const job=collectPassword(slow.profile,slow.password,'fixture');job.cancel();await assert.rejects(job.promise,{code:'CANCELLED'});
  }finally{await slow.close();}
+});
+test('password collector decodes split UTF-8 and ignores late stream data after cancellation',async()=>{
+ const profile={address:'host',username:'demo',port:22};
+ let client;
+ const ClientImpl=class extends MockPasswordClient { constructor(){super();client=this;} };
+ const json=Buffer.from('{"cpu_percent":3,"hostname":"中文","gpus":[],"processes":[]}');
+ const job=collectPassword(profile,'secret','fixture',{ClientImpl});
+ await new Promise(resolve=>setImmediate(resolve));
+ const split=json.indexOf(Buffer.from('中'))+1;
+ client.stream.emit('data',json.subarray(0,split));
+ client.stream.emit('data',json.subarray(split));
+ client.stream.emit('close',0);
+ assert.equal((await job.promise).data.hostname,'中文');
+
+ let cancelledClient;
+ const CancelClient=class extends MockPasswordClient { constructor(){super();cancelledClient=this;} };
+ const cancelled=collectPassword(profile,'secret','fixture',{ClientImpl:CancelClient});
+ await new Promise(resolve=>setImmediate(resolve));
+ cancelled.cancel();
+ await assert.rejects(cancelled.promise,{code:'CANCELLED'});
+ cancelledClient.stream.emit('data',Buffer.from('{"cpu_percent":1,"gpus":[],"processes":[]}'));
+ cancelledClient.stream.emit('close',0);
+ assert.equal(cancelledClient.destroyed,true);
+});
+test('password collector enforces the output limit in bytes',async()=>{
+ let client;
+ const ClientImpl=class extends MockPasswordClient { constructor(){super();client=this;} };
+ const job=collectPassword({address:'host',username:'demo'},'secret','fixture',{ClientImpl});
+ await new Promise(resolve=>setImmediate(resolve));
+ client.stream.emit('data',Buffer.alloc(4*1024*1024+1));
+ await assert.rejects(job.promise,{code:'COLLECT'});
 });

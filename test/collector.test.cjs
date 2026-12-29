@@ -14,3 +14,23 @@ test('authentication, invalid JSON, missing SSH and timeout are errors',async()=
  await assert.rejects(collect('demo','',{spawnImpl:fake(p=>{p.emit('error',Object.assign(Error(),{code:'ENOENT'}));})}).promise,/OpenSSH/);
  await assert.rejects(collect('demo','',{spawnImpl:fake(()=>{}),timeout:10}).promise,/超时/);
 });
+test('collector counts UTF-8 bytes, decodes split characters, and ignores late output after cancel',async()=>{
+ const json=Buffer.from('{"cpu_percent":2,"hostname":"中文","gpus":[],"processes":[]}');
+ const r=collect('demo','',{spawnImpl:fake(p=>{
+  p.stdout.emit('data',json.subarray(0, json.indexOf(Buffer.from('中')) + 1));
+  p.stdout.emit('data',json.subarray(json.indexOf(Buffer.from('中')) + 1));
+  p.emit('close',0);
+ })});
+ assert.equal((await r.promise).hostname,'中文');
+ let late;
+ const cancelled=collect('demo','',{spawnImpl:fake(p=>{late=p;})});
+ await new Promise(resolve=>setImmediate(resolve));
+ cancelled.cancel();
+ await assert.rejects(cancelled.promise,{code:'CANCELLED'});
+ late.stdout.emit('data',Buffer.from('{"cpu_percent":1,"gpus":[],"processes":[]}'));
+ late.emit('close',0);
+});
+test('collector enforces the output limit in bytes',async()=>{
+ const r=collect('demo','',{spawnImpl:fake(p=>p.stdout.emit('data',Buffer.alloc(4*1024*1024+1)))});
+ await assert.rejects(r.promise,/采集数据过大/);
+});

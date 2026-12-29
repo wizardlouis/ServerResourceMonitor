@@ -18,28 +18,43 @@ function createUsage({dir, version, powerMonitor, onChange} = {}) {
   const listeners = powerMonitor && typeof powerMonitor.on === 'function' ? powerMonitor : null;
   // Keep the same per-user file across upgrades. Never replace unreadable history
   // with an empty session when the file is corrupt or access is temporarily lost.
-  let writable = true;
-  try {
-    const saved = JSON.parse(fs.readFileSync(filename, 'utf8'));
-    if (!saved?.totals || typeof saved.totals !== 'object' || Array.isArray(saved.totals)
-        || !Object.values(saved.totals).every(v => Number.isSafeInteger(v) && v >= 0)) {
-      throw Error('Invalid usage totals');
-    }
-    totals = saved.totals;
-  } catch (error) {
-    if (error.code !== 'ENOENT') {
-      writable = false;
-      warning = '读取历史时长失败，已保留原文件。本次计时暂不保存。';
-    }
+  let blocked = false;
+  let pendingSeconds = 0;
+  function validTotals(value) {
+    return value && typeof value === 'object' && !Array.isArray(value)
+      && Object.values(value).every(v => Number.isSafeInteger(v) && v >= 0);
   }
+  function readTotals() {
+    try {
+      const saved = JSON.parse(fs.readFileSync(filename, 'utf8'));
+      if (validTotals(saved?.totals)) return saved.totals;
+    } catch (error) {
+      if (error.code === 'ENOENT') return {};
+      if (!(error instanceof SyntaxError)) {
+        warning = '读取历史时长暂时失败，将自动重试；原文件已保留。';
+        return null;
+      }
+    }
+    blocked = true;
+    warning = '读取历史时长失败，已保留损坏原文件。本次计时不会覆盖历史。';
+    return null;
+  }
+  totals = readTotals() ?? {};
   function state() { return {totals: {...totals}, message: warning}; }
   function changed() { try { onChange?.(state()); } catch {} }
   function save() {
-    if (!writable) return;
+    if (blocked) return;
+    const merged = readTotals();
+    if (!merged) { changed(); return; }
     try {
+      if (pendingSeconds) merged[currentVersion] = (merged[currentVersion] || 0) + pendingSeconds;
+      if (!validTotals(merged)) throw Error('计时超出范围');
       fs.mkdirSync(dir, {recursive: true});
       const tmp = `${filename}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({totals}), {mode: 0o600}); fs.renameSync(tmp, filename); warning = '';
+      fs.writeFileSync(tmp, JSON.stringify({totals: merged}), {mode: 0o600}); fs.renameSync(tmp, filename);
+      const recovered = !!warning;
+      totals = merged; pendingSeconds = 0; warning = '';
+      if (recovered) changed();
     } catch { warning = '保存失败，请检查本机存储空间和权限。'; }
   }
   function accrue() {
@@ -48,7 +63,11 @@ function createUsage({dir, version, powerMonitor, onChange} = {}) {
     if (lastAt === null) { lastAt = now; return; }
     remainderMs += Math.max(0, now - lastAt); lastAt = now;
     const seconds = Math.floor(remainderMs / 1000); remainderMs -= seconds * 1000;
-    if (seconds) { totals[currentVersion] = (totals[currentVersion] || 0) + seconds; changed(); }
+    if (seconds) {
+      totals[currentVersion] = (totals[currentVersion] || 0) + seconds;
+      pendingSeconds += seconds;
+      changed();
+    }
   }
   function onSuspend() { accrue(); suspended = true; lastAt = null; save(); }
   function onResume() { if (running) { suspended = false; lastAt = clock(); } }

@@ -156,8 +156,52 @@ function serverHTML(s) {
   return `<div class="top"><div><div class="server-heading"><h2>${esc(serverLabel(s.alias))}</h2><button class="server-more" data-more="${esc(s.alias)}" aria-label="${esc(serverLabel(s.alias))} 更多操作" aria-haspopup="menu" title="服务器更多操作">⋯</button></div><span class="tiny">${esc(s.hostname||'等待采集')}</span></div><div><span class="status">${s.monitoringPaused?'Ⅱ 已暂停':s.status==='online'?'● 在线':s.status==='offline'?'● 连接中断':'◌ 连接中'}</span></div></div>${s.error?`<div class="error">数据已过期 / 暂不可用\n${esc(s.error)}</div>`:''}${s.cpu_percent==null?'<div class="empty">等待 SSH 采集。首次连接请查看“连接帮助”。</div>':`${minimal ? '' : systemMetrics(s)}${cores(s,minimal)}${serverResources(s,minimal)}${recentTrend(s)}<details data-details="${esc(s.alias)}" ${expanded.has(s.alias)?'open':''}><summary>GPU 计算进程 · ${(s.processes||[]).length}</summary>${state.config.serverPanelTheme!=='detailed'?userJobs(s):`<div class="table-scroll"><table><thead><tr><th>GPU</th><th>PID</th><th>用户</th><th>进程</th><th>显存 MiB</th></tr></thead><tbody>${(s.processes||[]).map(p=>`<tr><td>${esc(s.gpus.find(g=>g.uuid===p.uuid)?.index??'—')}</td><td>${esc(p.pid)}</td><td>${esc(p.user||'未知')}</td><td class="name" title="${esc(p.name)}">${esc(String(p.name).split(/[\\/]/).at(-1))}</td><td>${num(p.memory)}</td></tr>`).join('')||'<tr><td colspan="5">暂无可见计算进程</td></tr>'}</tbody></table></div>`}</details><div class="foot">最后成功采集 ${s.updated?new Date(s.updated).toLocaleTimeString():'—'}</div>`}`;
 }
 function selection() {
-  document.querySelectorAll('[data-column]').forEach(e=>{const yes=e.dataset.column===selectedColumn;e.classList.toggle('selected',yes);e.setAttribute('aria-pressed',String(yes));});
-  document.querySelectorAll('[data-member]').forEach(e=>{const yes=e.dataset.member===selectedMember;e.classList.toggle('selected',yes);e.setAttribute('aria-pressed',String(yes));});
+  for (const [key, selected] of [['column', selectedColumn], ['member', selectedMember]]) {
+    for (const item of document.querySelectorAll(`[data-${key}]`)) {
+      const active = item.dataset[key] === selected;
+      item.classList.toggle('selected',active);
+      item.setAttribute('aria-pressed',String(active));
+    }
+  }
+}
+// Reconcile only changed cards. Keep live indicators, selections and animation timelines.
+const lastMarkup = new WeakMap();
+function syncNode(node, next) {
+  if (node.nodeType !== next.nodeType || node.nodeName !== next.nodeName ||
+      node.namespaceURI !== next.namespaceURI ||
+      (node.nodeType === 1 && ['data-gpu-sector','data-storage-volume','data-details']
+        .some(key => node.getAttribute(key) !== next.getAttribute(key)))) {
+    node.replaceWith(next);
+    return;
+  }
+  if (node.nodeType !== 1) {
+    if (node.nodeValue !== next.nodeValue) node.nodeValue = next.nodeValue;
+    return;
+  }
+  for (let i=node.attributes.length-1;i>=0;i--) {
+    const name=node.attributes[i].name;
+    if (!next.hasAttribute(name)) node.removeAttribute(name);
+  }
+  for (const {name,value} of next.attributes) {
+    if (node.getAttribute(name)!==value) node.setAttribute(name,value);
+  }
+  const selected = next.tagName==='SELECT' ? next.value : null;
+  syncChildren(node,next);
+  if (selected!==null && node.value!==selected) node.value=selected;
+}
+function syncChildren(parent, source) {
+  let current=parent.firstChild;
+  for (let child=source.firstChild;child;) {
+    const following=child.nextSibling;
+    if (!current) parent.append(child);
+    else {
+      const sibling=current.nextSibling;
+      if (!current.isEqualNode(child)) syncNode(current,child);
+      current=sibling;
+    }
+    child=following;
+  }
+  while (current) { const sibling=current.nextSibling; current.remove(); current=sibling; }
 }
 function render(snapshot) {
   const activeSummary = document.activeElement.closest('details[data-details] > summary');
@@ -170,6 +214,10 @@ function render(snapshot) {
     else expanded.delete(details.dataset.details);
   }
   state=snapshot;
+  const aliases = new Set(state.config.servers);
+  for (const key of expanded) {
+    if (!aliases.has(key) && !aliases.has(key.replace(/^(trend|storage):/,''))) expanded.delete(key);
+  }
   if(!state.canRememberPassword && $('connection').open) {
     $('connection-remember').checked=false;$('connection-remember').disabled=true;
     $('connection-storage').textContent='系统安全存储不可用：密码仅在本次运行中保留，退出后需重新输入。';
@@ -204,13 +252,19 @@ function render(snapshot) {
     if(!s || (el.contains(document.activeElement) && document.activeElement.tagName === "SELECT")) return;
     el.classList.toggle('offline',s.status==='offline');
     const html=serverHTML(s);
-    if (el.innerHTML!==html) {
-      el.innerHTML=html;
-      if (activeResourceItem && el.dataset.alias === activeResourceServer) {
+    if (lastMarkup.get(el)!==html) {
+      if (!lastMarkup.has(el)) {
+        el.style.setProperty('--indicator-phase', `${-(performance.now() % (2 * storageEnergyDuration))}ms`);
+        el.innerHTML=html;
+      } else {
+        const template=document.createElement('template');
+        template.innerHTML=html;
+        syncChildren(el,template.content);
+      }
+      lastMarkup.set(el,html);
+      if (activeResourceItem && !activeResourceItem.isConnected && el.dataset.alias === activeResourceServer) {
         el.querySelector(`[${ringAttribute}="${CSS.escape(activeResourceItem.getAttribute(ringAttribute))}"]`)?.focus({preventScroll:true});
       }
-      // Sampling can replace the indicators. Resume their phase on the same clock.
-      el.style.setProperty('--indicator-phase', `${-(performance.now() % (2 * storageEnergyDuration))}ms`);
       el.querySelectorAll(ringPanelSelector).forEach(updateRingTooltip);
     }
   });
@@ -219,9 +273,8 @@ function render(snapshot) {
   }
 }
 function updateRingTooltip(panel) {
-  const hover = panel.querySelector(':is(' + resourceItemSelector + '):hover');
-  const focus = panel.querySelector(':is(' + resourceItemSelector + '):focus');
-  const item = hover || focus;
+  const indicator = ':is(' + resourceItemSelector + ')';
+  const item = panel.querySelector(indicator+':hover') || panel.querySelector(indicator+':focus');
   const tooltip = panel.querySelector('[role="tooltip"]');
   tooltip.hidden = !item;
   if (item) tooltip.textContent = item.getAttribute('aria-label');
@@ -330,8 +383,40 @@ document.addEventListener('keydown',async e=>{
     document.querySelector('[data-column].selected')?.scrollIntoView({block:'nearest',inline:'nearest'});
   }
 });
-window.monitor.subscribe(render);
-window.monitor.state().then(render).catch(e=>{$('message').textContent=e.message;});
+let dirty=true, reading=false, frame=0, actionRevision=0;
+function scheduleRender() {
+  dirty=true;
+  if (document.hidden || frame || reading) return;
+  frame=requestAnimationFrame(async () => {
+    frame=0;
+    if (document.hidden) return;
+    reading=true;
+    dirty=false;
+    try {
+      const revision=actionRevision;
+      const latest=await window.monitor.state();
+      if (!document.hidden && revision===actionRevision) {
+        const first = !state;
+        render(latest);
+        if (first) window.monitor.ready();
+      }
+    } catch(e) { $('message').textContent=e.message; }
+    finally {
+      reading=false;
+      if (dirty) scheduleRender();
+    }
+  });
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { cancelAnimationFrame(frame); frame=0; }
+  else scheduleRender();
+});
+window.monitor.onAction(next=>{
+  actionRevision++;
+  if (!document.hidden) render(next);
+});
+window.monitor.subscribe(scheduleRender);
+scheduleRender();
 
 let sshEditing = null, sshSaving = false, sshBackup = null;
 async function openSSH(alias) {

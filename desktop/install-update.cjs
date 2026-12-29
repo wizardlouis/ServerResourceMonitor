@@ -64,82 +64,76 @@ async function readPlist(shell, bundle, key) {
   return String(result.stdout || '').trim();
 }
 
-async function installMac({file, version, app, shell}) {
-  const target = bundlePath(app);
-  const parent = path.dirname(target);
-  await fsp.access(parent, fs.constants.W_OK).catch(() => { throw updateError('应用安装目录不可写，请使用有权限的账户更新', 'UPDATE_NOT_WRITABLE'); });
-  const currentID = await readPlist(shell, target, 'CFBundleIdentifier');
-  // Keep extraction beside the installed bundle so the final rename stays on
-  // one filesystem and never leaves an extra searchable .app in the install dir.
-  const tempRoot = await fsp.mkdtemp(path.join(parent, '.server-resource-monitor-update-'));
-  let backup;
-  try {
-    await run(shell, '/usr/bin/ditto', ['-x', '-k', file, tempRoot]);
-    const entries = await fsp.readdir(tempRoot, {withFileTypes: true});
+async function prepareMac(file, version, app, shell, target, staging) {
+    const currentID = await readPlist(shell, target, 'CFBundleIdentifier');
+    await run(shell, '/usr/bin/ditto', ['-x', '-k', file, staging]);
+    const entries = await fsp.readdir(staging, {withFileTypes: true});
     const candidate = entries.find(entry => entry.isDirectory() && entry.name.endsWith('.app'));
     if (!candidate) throw updateError('更新包中没有 macOS 应用');
-    const extracted = path.join(tempRoot, candidate.name);
+    const extracted = path.join(staging, candidate.name);
     const candidateID = await readPlist(shell, extracted, 'CFBundleIdentifier');
     const candidateVersion = await readPlist(shell, extracted, 'CFBundleShortVersionString');
     if (candidateID !== currentID) throw updateError('更新包与当前应用标识不一致');
     if (version != null && candidateVersion !== String(version)) throw updateError('更新包版本与校验版本不一致');
     await run(shell, '/usr/bin/codesign', ['--verify', '--deep', '--strict', '--verbose=2', extracted]);
-    backup = await fsp.mkdtemp(path.join(parent, '.server-resource-monitor-backup-'));
-    const backupPath = path.join(backup, path.basename(target));
-    await fsp.rename(target, backupPath);
-    try {
-      await fsp.rename(extracted, target);
-    } catch (error) {
-      try {
-        await fsp.rename(backupPath, target);
-      } catch (restoreError) {
-        throw updateError(`${error.message}；旧版恢复失败，备份仍保留于 ${backupPath}`, 'UPDATE_ROLLBACK_FAILED');
-      }
-      throw error;
-    }
-    await fsp.rm(backup, {recursive: true, force: true});
-    await fsp.rm(tempRoot, {recursive: true, force: true});
-    relaunch(app);
-    return {platform: 'darwin', version: candidateVersion};
-  } catch (error) {
-    await fsp.rm(tempRoot, {recursive: true, force: true}).catch(() => {});
-    throw error;
-  }
+    return extracted;
 }
 
-async function installAppImage({file, version, app}) {
-  const target = process.env.APPIMAGE || executablePath(app);
-  if (!path.isAbsolute(target)) throw updateError('无法确定 AppImage 原始安装路径', 'UPDATE_NOT_WRITABLE');
-  await fsp.access(path.dirname(target), fs.constants.W_OK).catch(() => { throw updateError('应用安装目录不可写，请使用有权限的账户更新', 'UPDATE_NOT_WRITABLE'); });
-  const staging = await fsp.mkdtemp(path.join(path.dirname(target), '.server-resource-monitor-update-'));
-  const temp = path.join(staging, path.basename(target));
-  let backupDir;
-  let backup;
+// Keep the previous executable until the replacement reports a successful first render.
+async function confirmUpdate(app, dir) {
+  const marker = path.join(dir,'pending-update.json');
+  let record;
+  try { record = JSON.parse(await fsp.readFile(marker,'utf8')); }
+  catch (e) { if (e.code === 'ENOENT') return; throw e; }
+  const target = platformOf(app)==='darwin' ? bundlePath(app) : process.env.APPIMAGE;
+  if (!target || record.target !== target || record.version !== app.getVersion()
+      || !/^\.server-resource-monitor-backup-[a-zA-Z0-9]{6}$/.test(record.folder)) return;
+  const backup = path.join(path.dirname(target),record.folder);
+  if (!(await fsp.lstat(backup)).isDirectory()) return;
+  await fsp.rm(path.join(backup,path.basename(target)),{recursive:true,force:true});
+  await fsp.rmdir(backup);
+  await fsp.unlink(marker);
+}
+
+async function replaceApp({file, version, app, shell, dir}, platform) {
+  const mac = platform==='darwin';
+  const target = mac ? bundlePath(app) : process.env.APPIMAGE || executablePath(app);
+  if (!path.isAbsolute(target)) throw updateError('无法确定原始安装路径','UPDATE_NOT_WRITABLE');
+  const parent = path.dirname(target);
+  await fsp.access(parent,fs.constants.W_OK).catch(()=>{throw updateError('应用安装目录不可写','UPDATE_NOT_WRITABLE');});
+  const staging = await fsp.mkdtemp(path.join(parent,'.server-resource-monitor-update-'));
+  let cleanupWarning;
   try {
-    await fsp.copyFile(file, temp);
-    await fsp.chmod(temp, 0o755);
-    backupDir = await fsp.mkdtemp(path.join(path.dirname(target), '.server-resource-monitor-backup-'));
-    backup = path.join(backupDir, path.basename(target));
-    await fsp.rename(target, backup);
+    const candidate = mac ? await prepareMac(file,version,app,shell,target,staging)
+                          : path.join(staging,path.basename(target));
+    if (!mac) {
+      await fsp.copyFile(file,candidate);
+      await fsp.chmod(candidate,0o755);
+    }
+    const backup = await fsp.mkdtemp(path.join(parent,'.server-resource-monitor-backup-'));
+    const old = path.join(backup,path.basename(target));
+    await fsp.rename(target,old);
     try {
-      await fsp.rename(temp, target);
+      await fsp.rename(candidate,target);
     } catch (error) {
-      try {
-        await fsp.rename(backup, target);
-        await fsp.rm(backupDir, {recursive: true, force: true});
-      }
-      catch { throw updateError(`${error.message}；旧版恢复失败，备份仍保留于 ${backup}`, 'UPDATE_ROLLBACK_FAILED'); }
+      try { await fsp.rename(old,target); }
+      catch { throw updateError(`${error.message}；旧版恢复失败，备份仍保留于 ${old}`,'UPDATE_ROLLBACK_FAILED'); }
+      await fsp.rmdir(backup).catch(()=>{});
       throw error;
     }
-    await fsp.rm(backupDir, {recursive: true, force: true});
+    if (dir) {
+      const record = {target,version,folder:path.basename(backup)};
+      await fsp.writeFile(path.join(dir,'pending-update.json'),JSON.stringify(record),{mode:0o600})
+        .catch(()=>{cleanupWarning='旧版备份保留于 '+backup;});
+    }
   } finally {
-    await fsp.rm(staging, {recursive: true, force: true}).catch(() => {});
+    await fsp.rm(staging,{recursive:true,force:true}).catch(()=>{cleanupWarning='临时文件清理失败';});
   }
-  relaunch(app, target);
-  return {platform: 'linux', version};
+  relaunch(app,mac ? undefined : target);
+  return {platform,version,cleanupWarning};
 }
 
-async function installUpdate({file, version, app, shell = {}}) {
+async function installUpdate({file, version, app, shell = {}, dir}) {
   if (!file || !path.isAbsolute(file)) throw updateError('更新文件必须是绝对路径', 'UPDATE_INVALID_FILE');
   const platform = platformOf(app);
   const extension = path.extname(file).toLowerCase();
@@ -147,13 +141,12 @@ async function installUpdate({file, version, app, shell = {}}) {
     throw updateError('更新文件格式与当前系统不匹配', 'UPDATE_INVALID_FILE');
   }
   await fsp.stat(file).catch(() => { throw updateError('更新文件不存在', 'UPDATE_INVALID_FILE'); });
-  if (platform === 'darwin') return installMac({file, version, app, shell});
   if (platform === 'win32' || extension === '.deb') {
     await openInstaller(shell, file, platform);
     app?.quit?.();
     return {platform, version, launchedInstaller: true};
   }
-  return installAppImage({file, version, app});
+  return replaceApp({file, version, app, shell, dir}, platform);
 }
 
-module.exports = {installUpdate};
+module.exports = {installUpdate,confirmUpdate};

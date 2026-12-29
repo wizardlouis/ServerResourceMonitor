@@ -48,3 +48,35 @@ test('does not overwrite invalid usage JSON and reports a failure', t=>{
   assert.match(usage.state().message,/失败/);
   assert.equal(fs.readFileSync(filename,'utf8'),invalid);
 });
+test('retries a temporary history read and merges only the pending session delta', t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'usage-retry-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const filename=path.join(dir,'usage.json');
+  fs.writeFileSync(filename,JSON.stringify({totals:{'old':7}}));
+  const original=fs.readFileSync;
+  let fail=true;
+  fs.readFileSync=(...args)=>{ if (fail && args[0]===filename) { const error=Error('temporarily unavailable'); error.code='EACCES'; throw error; } return original(...args); };
+  try {
+    const p=fakePower();
+    const usage=createUsage({dir,version:'new',powerMonitor:p});
+    usage.start(); p.t+=2100; assert.equal(usage.state().message.includes('暂时'),true);
+    fail=false; usage.stop();
+    assert.deepEqual(JSON.parse(original(filename,'utf8')).totals,{old:7,new:2});
+    assert.equal(usage.state().message,'');
+  } finally { fs.readFileSync=original; }
+});
+test('does not overwrite a history file that becomes invalid before retry', t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'usage-corrupt-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const filename=path.join(dir,'usage.json');
+  fs.writeFileSync(filename,JSON.stringify({totals:{old:7}}));
+  const original=fs.readFileSync;
+  let fail=true;
+  fs.readFileSync=(...args)=>{ if (fail && args[0]===filename) { const error=Error('temporarily unavailable'); error.code='EACCES'; throw error; } return original(...args); };
+  try {
+    const p=fakePower(); const usage=createUsage({dir,version:'new',powerMonitor:p}); usage.start(); p.t+=1100;
+    fail=false; fs.writeFileSync(filename,'{broken'); usage.stop();
+    assert.equal(original(filename,'utf8'),'{broken');
+    assert.match(usage.state().message,/损坏/);
+  } finally { fs.readFileSync=original; }
+});

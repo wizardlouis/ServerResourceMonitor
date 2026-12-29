@@ -57,3 +57,25 @@ test('offline and API limits are distinct from a successful check',async t=>{
     assert.match(updates.state().status,/失败|限制/);assert.equal(updates.state().last,undefined);
   }
 });
+
+test('stop aborts an in-flight check and download', async t => {
+  const dir=temporary(t); let aborted=0;
+  const request=async (url, options={}) => await new Promise((resolve,reject) => {
+    const onAbort=()=>{aborted++; reject(options.signal.reason || new Error('aborted'));};
+    if (options.signal?.aborted) return onAbort();
+    options.signal?.addEventListener('abort',onAbort,{once:true});
+  });
+  const updates=createUpdates({current:'1.0.6',dir,request,notify(){}});
+  const checking=updates.check(true);
+  updates.stop();
+  await checking;
+  assert.equal(updates.state().busy,false);
+  assert.ok(aborted>=1);
+});
+
+test('cancel a download before installation and clean staging files',async t=>{
+  const dir=temporary(t), controller=new AbortController();
+  await assert.rejects(download({name:'mock.zip',size:4,digest,url:'unused'},dir,
+    async()=>{controller.abort();return new Response(bytes);},()=>{},controller.signal),{name:'AbortError'});
+  assert.deepEqual(fs.readdirSync(dir),[]);
+});

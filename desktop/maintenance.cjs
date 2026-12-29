@@ -7,11 +7,26 @@ const {createUsage}=require('./usage.cjs');
 module.exports=function maintenance({dir,window,authorized,testing}) {
   const current=app.getVersion();
   const usage=createUsage({dir,version:current,powerMonitor});
+  let installing=false, quitRequested=false;
+  function guardQuit(event) {
+    if (!installing) return;
+    event.preventDefault();
+    quitRequested=true;
+  }
+  app.prependListener('before-quit',guardQuit);
+  window.on('close',guardQuit);
   const updates=createUpdates({
     dir,current,enabled:app.isPackaged && !testing,
     arch:process.platform==='darwin' && app.runningUnderARM64Translation ? 'arm64' : process.arch,
     request:(url,options)=>net.fetch(url,options),
-    install:(file,version)=>installUpdate({file,version,app,shell}),
+    async install(file,version) {
+      installing=true;
+      try { return await installUpdate({file,version,app,shell,dir}); }
+      finally {
+        installing=false;
+        if (quitRequested) setImmediate(()=>app.quit());
+      }
+    },
     notify(){if(!window.isDestroyed()) window.webContents.send('update-state',updates.state());}
   });
   ipcMain.handle('maintenance',async(event,command,value)=>{
@@ -27,6 +42,6 @@ module.exports=function maintenance({dir,window,authorized,testing}) {
     return {update:updates.state(),usage:usage.state()};
   });
   usage.start();
-  app.once('before-quit',()=>{usage.stop();updates.stop();});
+  app.on('before-quit',event=>{if (!event.defaultPrevented) {usage.stop();updates.stop();}});
   return updates;
 };

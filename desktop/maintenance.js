@@ -51,7 +51,7 @@
   function usage({totals,message}) {
     const seconds=Object.values(totals).reduce((sum,value)=>sum+value,0);
     el('usage-total').textContent=Math.floor(seconds/3600)+' 小时 '+Math.floor(seconds/60)%60+' 分 '+seconds%60+' 秒';
-    if(message && message.includes('失败')) el('usage-result').textContent=message;
+    el('usage-result').textContent=message || '';
   }
   async function action(command,value) {
     try {
